@@ -38,17 +38,18 @@
 ## 아키텍처
 
 ```mermaid
-flowchart LR
-    U[사용자 브라우저] -->|psik.kr| FH[Firebase Hosting<br/>Flutter Web]
-    U -->|api.psik.kr| CF[Cloudflare Worker<br/>프록시]
-    CF --> CR[Cloud Run<br/>Spring Boot]
-    CR --> SQL[(Cloud SQL<br/>PostgreSQL + pgvector)]
-    CR --> GCS[(Cloud Storage<br/>이미지)]
-    CR --> GM[Gemini API<br/>임베딩 · RAG · Vision]
+flowchart TB
+    U[사용자 브라우저]
+    U -->|psik.kr| FH[Firebase Hosting<br/>Flutter Web]
+    U -->|api.psik.kr| CF[Cloudflare Worker]
+    CF --> CR[Cloud Run · Spring Boot]
+    SCH[Cloud Scheduler] -->|OIDC| CR
     CR -->|발행| PS[Pub/Sub]
     PS -->|push + OIDC| CR
-    SCH[Cloud Scheduler] -->|OIDC| CR
     SM[Secret Manager] -.->|환경변수| CR
+    CR --> SQL[(Cloud SQL<br/>PostgreSQL + pgvector)]
+    CR --> GCS[(Cloud Storage)]
+    CR --> GM[Gemini API]
 ```
 
 <br>
@@ -116,39 +117,29 @@ Gemini Vision 호출은 수 초에서 수십 초가 걸립니다. 그래서 요�
 sequenceDiagram
     autonumber
     participant C as 클라이언트
-    participant API as Cloud Run<br/>SkinAnalysisController
-    participant DB as Cloud SQL
-    participant GCS as Cloud Storage
-    participant PS as Pub/Sub
-    participant W as Cloud Run<br/>SkinAnalysisPushController
-    participant G as Gemini Vision
+    participant R as Cloud Run
+    participant S as DB · GCS
+    participant P as Pub/Sub
+    participant G as Gemini
 
-    C->>API: 사진 업로드 (분석 요청)
-    API->>API: 소유자 · 하루 3회 제한 검증
-    API->>GCS: 사진 저장
-    API->>DB: SkinAnalysis 저장 (PENDING)
-    API-->>C: 접수 완료 (분석 id)
-    Note over API,PS: 트랜잭션 커밋 후 발행 (AfterCommit)
-    API->>PS: skin-analysis-requests 발행
-
-    PS->>W: POST /internal/pubsub/skin-analysis (OIDC 토큰)
-    W->>W: OIDC 검증 · 이미 처리된 건은 건너뜀
-    W->>G: 512x512 압축 이미지 + responseSchema
-    G-->>W: 얼굴 검출 여부 · 점수 4종 · 요약
+    C->>R: 사진 업로드
+    R->>S: 사진 저장 · PENDING 저장
+    R-->>C: 접수 완료
+    Note over R,P: 커밋 후 발행 (AfterCommit)
+    R->>P: 분석 요청 발행
+    P->>R: push (OIDC 토큰)
+    R->>G: 압축 이미지 + responseSchema
+    G-->>R: 점수 4종 · 요약
     alt 성공
-        W->>DB: COMPLETED
-        W-->>PS: 204 (ack)
-    else 얼굴 미검출 등 영구 실패
-        W->>DB: FAILED
-        W->>GCS: 사진 삭제
-        W-->>PS: 204 (ack, 재시도 안 함)
-    else 풀 포화 · DB 장애 등 일시 실패
-        W-->>PS: 503 (백오프 후 재전달)
+        R->>S: COMPLETED
+        R-->>P: 204
+    else 영구 실패
+        R->>S: FAILED · 사진 삭제
+        R-->>P: 204 (재시도 안 함)
+    else 일시 실패
+        R-->>P: 503 (재전달)
     end
-
-    loop 5초 간격, 최대 20회
-        C->>API: 분석 상태 조회
-    end
+    C->>R: 5초마다 상태 조회 (최대 20회)
 ```
 
 - **커밋 후 발행**: 커밋 전에 발행하면 워커가 아직 저장되지 않은 행을 찾지 못해 메시지가 사라집니다. 발행에 실패하면 `FAILED`로 바꾸고 사진을 지웁니다.
@@ -164,20 +155,14 @@ sequenceDiagram
 flowchart TB
     subgraph S["저장 시점 (관리자)"]
         direction LR
-        A1[성분 등록 · 수정] --> A2["toEmbeddingText()<br/>설명 · 효과 · 주의사항 · 피부고민 · 관련 제품"]
-        A2 --> A3[Gemini 임베딩<br/>768차원]
-        A3 --> A4[(pgvector)]
+        A1[성분 등록 · 수정] --> A2[임베딩 텍스트 생성] --> A3[Gemini 임베딩] --> A4[(pgvector)]
     end
-
     subgraph Q["질의 시점 (사용자)"]
         direction LR
-        B1[질문] --> B2[질문 임베딩]
-        B2 --> B3["pgvector 코사인 유사도 검색<br/>threshold 0.6 · TOP 5"]
-        B3 -->|유사 성분 없음| B4[LLM 호출 없이<br/>안내 응답]
-        B3 -->|유사 성분 있음| B5["Gemini 답변 생성<br/>systemInstruction에<br/>성분 정보 + 사용자 피부고민"]
+        B1[질문] --> B2[질문 임베딩] --> B3["유사도 검색<br/>0.6 · TOP 5"]
+        B3 -->|없음| B4[LLM 없이 응답]
+        B3 -->|있음| B5[Gemini 답변<br/>성분 + 피부고민]
     end
-
-    A4 -.-> B3
 ```
 
 - **비용 절감**: 유사한 성분이 하나도 없으면 LLM을 호출하지 않고 바로 응답합니다.
@@ -201,22 +186,16 @@ flowchart TB
 ## CI/CD 파이프라인
 
 ```mermaid
-flowchart LR
-    DEV[develop push] --> CI
-    PR[PR → develop / main] --> CI
-    subgraph CI["Backend CI (backend-ci.yml)"]
-        C1[JDK 21 설정] --> C2["./gradlew build<br/>(단위 테스트 포함)"]
+flowchart TB
+    subgraph CI["CI — develop push · PR"]
+        direction LR
+        C1[JDK 21] --> C2["gradlew build<br/>(테스트 포함)"]
     end
-
-    MAIN[main 병합] --> CD
-    subgraph CD["Backend CI/CD (backend-deploy.yml)"]
-        D1[GCP 인증] --> D2[Docker 이미지 빌드<br/>태그: 커밋 SHA]
-        D2 --> D3[Artifact Registry push]
-        D3 --> D4["gcloud run deploy<br/>--cpu-throttling · timeout 120s<br/>min 1 · max 3"]
+    subgraph CD["CD — main 병합"]
+        direction LR
+        D1[GCP 인증] --> D2[Docker 빌드<br/>커밋 SHA 태그] --> D3[Artifact Registry] --> D4[Cloud Run 배포]
+        SM[Secret Manager] -.-> D4
     end
-
-    SM[Secret Manager] -.->|DB · JWT · OAuth · Gemini 키| D4
-    D4 --> RUN[Cloud Run<br/>새 리비전 100% 전환]
 ```
 
 - **브랜치 전략**: `develop`에서 작업하고, PR로 `main`에 병합하면 배포됩니다. 문서(`.md`)만 바뀐 경우 CI가 돌지 않습니다.
