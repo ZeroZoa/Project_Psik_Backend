@@ -66,10 +66,10 @@ public class GeminiService {
                                 ))
                         ))
                 ),
+                // Gemini 3 계열: temperature 미지원(무시, 이후 400), thinkingBudget → thinking_level.
+                // gemini-3.5-flash-lite는 thinking_level 기본값이 minimal이라 따로 지정하지 않는다.
                 "generationConfig", Map.of(
-                        "temperature", 0.1,
                         "maxOutputTokens", 2048,
-                        "thinkingConfig", Map.of("thinkingBudget", 0),
                         "responseMimeType", "application/json",
                         "responseSchema", Map.of(
                                 "type", "OBJECT",
@@ -121,8 +121,7 @@ public class GeminiService {
      * analyzeSkin()과 다른 점:
      * - 이미지 없이 텍스트만 전달
      * - systemInstruction으로 AI 역할(성분 전문가)과 답변 범위를 고정
-     * - temperature 0.2: 낮을수록 일관된 답변, 높을수록 창의적 답변
-     *   챗봇 특성상 사실 기반 답변이 중요하므로 낮게 설정
+     * - Gemini 3 계열은 temperature를 지원하지 않아 생략 (답변 일관성은 systemInstruction으로 고정)
      *
      * @param systemPrompt AI 역할과 참고할 성분 데이터를 담은 시스템 지시문
      * @param userMessage  사용자가 입력한 질문
@@ -138,9 +137,7 @@ public class GeminiService {
                         "parts", List.of(Map.of("text", systemPrompt))
                 ),
                 "generationConfig", Map.of(
-                        "temperature", 0.2,
-                        "maxOutputTokens", 1024,
-                        "thinkingConfig", Map.of("thinkingBudget", 0)
+                        "maxOutputTokens", 1024
                 )
         );
 
