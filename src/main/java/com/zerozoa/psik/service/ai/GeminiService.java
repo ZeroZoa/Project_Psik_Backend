@@ -92,7 +92,9 @@ public class GeminiService {
         try {
             String response = webClientBuilder.build()
                     .post()
-                    .uri(apiUrl + "?key=" + apiKey)
+                    .uri(apiUrl)
+                    // 키를 URL에 붙이면 WebClient 예외 메시지(=로그)에 키가 그대로 남으므로 헤더로 전달
+                    .header("x-goog-api-key", apiKey)
                     .header("Content-Type", "application/json")
                     .bodyValue(requestBody)
                     .retrieve()
@@ -144,7 +146,9 @@ public class GeminiService {
         try {
             String response = webClientBuilder.build()
                     .post()
-                    .uri(apiUrl + "?key=" + apiKey)
+                    .uri(apiUrl)
+                    // 키를 URL에 붙이면 WebClient 예외 메시지(=로그)에 키가 그대로 남으므로 헤더로 전달
+                    .header("x-goog-api-key", apiKey)
                     .header("Content-Type", "application/json")
                     .bodyValue(requestBody)
                     .retrieve()
